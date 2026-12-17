@@ -13,6 +13,15 @@ const PAD=Rect2(108,144,560,472)
 const BASE=Vector2(388,522)
 const Arena=preload("res://arena.gd")
 const SAVE="user://duelist.cfg"
+const League=preload("res://league.gd")
+const Meter=preload("res://meter.gd")
+var measuring=false
+var meter=null
+var per_pair=20
+var schedule=0
+var chapter=0
+var enemy_class=1
+var marked=false
 var screen=0
 var job=0
 var guide=false
@@ -36,6 +45,8 @@ var sound=[]
 var bg=Page.new()
 
 func _ready():
+	# Keep turns between rendered frames when drawing quickly.
+	Input.use_accumulated_input=false
 	bg.z_index=-1
 	add_child(bg)
 	add_child(entry)
@@ -119,6 +130,9 @@ func notify(s):
 	timer=1.65
 
 func _input(e):
+	if measuring and e is InputEventKey:
+		if e.pressed and e.keycode==KEY_ESCAPE: measuring=false
+		return
 	if e is InputEventKey and e.pressed and not e.echo:
 		if e.keycode==KEY_ESCAPE:
 			if guide: action("guide")
@@ -147,7 +161,7 @@ func _input(e):
 				action(h[1])
 				get_viewport().set_input_as_handled()
 				return
-	if guide: return
+	if guide or measuring: return
 	if screen==0 and e.button_index==MOUSE_BUTTON_LEFT:
 		if e.pressed and PAD.grow(-9).has_point(p):
 			entry.release_focus()
@@ -161,10 +175,13 @@ func _input(e):
 	if e.button_index==MOUSE_BUTTON_RIGHT:
 		if e.pressed:
 			trace=[p]
+			marked=false
 			started=battle.elapsed
 		elif trace.size():
 			trace.append(p)
-			draw_request(R.gesture(trace,job))
+			var id=R.gesture(trace,job)
+			if marked and id==3: notify("Nét Z bị ngắt!")
+			else: draw_request(id)
 			trace=[]
 	elif e.pressed and not trace.size():
 		if e.button_index==MOUSE_BUTTON_WHEEL_UP: slot=posmod(slot-1,3)
@@ -175,6 +192,18 @@ func action(a):
 	beep(0)
 	if a=="home" or a=="cancel": home()
 	elif a=="train": launch(2)
+	elif a=="enemy": enemy_class=(enemy_class+1)%3
+	elif a=="paint": job=2
+	elif a=="meter": measuring=true
+	elif a=="return": measuring=false
+	elif a=="sample": per_pair=60 if per_pair==20 else (200 if per_pair==60 else 20)
+	elif a=="measure" or a=="fresh": meter=Meter.new(stats.q,sum_wins(),per_pair,a=="fresh")
+	elif a=="sooner": schedule=max(0,schedule-1)
+	elif a=="later": schedule=min(9999,schedule+1)
+	elif a=="schedule":
+		schedule=9 if schedule==0 else (45 if schedule==9 else (90 if schedule==45 else 0))
+	elif a=="cancel_eval": meter=null
+	elif a.begins_with("book"): chapter=int(a.right(1))
 	elif a=="duel": launch(1)
 	elif a=="practice": launch(0)
 	elif a=="pause" and (winner<0 or duel==2):
@@ -186,6 +215,7 @@ func action(a):
 	elif a.begins_with("slot"): slot=int(a.right(1))
 	elif a=="guide":
 		guide=not guide
+		chapter=job
 		trace=[]
 		entry.visible=screen==0 and not guide
 		timer=0
@@ -205,7 +235,7 @@ func action(a):
 		notify("Bài tập · "+Arena.MODES[mode])
 
 func load_skill(i):
-	if i<0: return notify("Thử vẽ —, "+("V" if job==0 else "^")+", O hoặc Z.")
+	if i<0: return notify("Thử vẽ —, ^ hoặc V, O, S hoặc Z.")
 	if not slots.has(-1): return notify("Đã đầy cả ba ô.")
 	if ink<R.COST[i]: return notify("Chưa đủ mực.")
 	var dest=slot
@@ -231,7 +261,7 @@ var DATA=ProjectSettings.globalize_path("res://dojo.cfg") if OS.has_feature("edi
 var blocked_save=false
 var duel=0 # 0 practice, 1 player vs bot, 2 self-play
 var brains=[]
-var stats={"wins":[0,0,0],"q":[{},{}],"steps":0,"history":[]}
+var stats={"version":8,"wins":[0,0,0],"q":[{},{}],"steps":0,"history":[]}
 var paused=false
 var fraction=0.0
 var speed=1.0
@@ -256,6 +286,15 @@ func restore():
 		raw=file.get_value("training","data",null)
 		if raw is PackedByteArray: raw=bytes_to_var(raw)
 	if raw is Dictionary and raw.has_all(["wins","steps","history","q"]):
+		if raw.get("version",7)!=8:
+			if source==DATA:
+				var backup=DATA+".v7-"+str(Time.get_ticks_usec())+".bak"
+				if DirAccess.copy_absolute(DATA,backup)!=OK:
+					blocked_save=true
+					save_error=true
+					return
+			persist()
+			return
 		stats=raw
 		if source!=DATA: persist()
 	else:
@@ -292,18 +331,13 @@ func launch(n):
 
 func new_duel():
 	round_no=stats.wins[0]+stats.wins[1]+stats.wins[2]+1 if duel==2 else 1
-	if duel==2: job=(round_no-1)%2
-	battle=Arena.new(job,-1)
+	var pair=League.ROTATION[(round_no-1)%9]
+	if duel==2: job=pair[0]
+	battle=Arena.new(job,-1,pair[1] if duel==2 else enemy_class)
 	brains=[Brain.new(stats.q[0],duel==2),Brain.new(stats.q[1],duel==2)]
 	winner=-1
 	rest=0
 	paused=false
-
-func observe(f,ids,times):
-	var threat=false
-	for j in 3:
-		if ids[j] in [1,3] and times[j]>.18: threat=true
-	return {"hp":f.hp,"pos":f.pos,"body":f.body(),"slots":ids.duplicate(),"hold":times.duplicate(),"guard":f.guard,"threat":threat}
 
 func finish_round():
 	var f=battle.player
@@ -311,9 +345,7 @@ func finish_round():
 	winner=2 if f.hp==b.hp else (0 if f.hp>b.hp else 1)
 	rest=1.7
 	if duel!=2: return
-	var reward=0 if winner==2 else (2 if winner==0 else -2)
-	brains[0].finish(f,observe(b,brains[1].slots,brains[1].hold),reward)
-	brains[1].finish(b,observe(f,brains[0].slots,brains[0].hold),-reward)
+	League.finish(battle,brains[0],brains[1])
 	stats.wins[winner]+=1
 	for j in 2:
 		stats.q[j]=brains[j].table
@@ -325,15 +357,37 @@ func finish_round():
 func duel_tick(dt,d):
 	var f=battle.player
 	var b=battle.enemy
-	var opponent=observe(b,brains[1].slots,brains[1].hold)
-	var first=observe(f,slots,hold)
 	if duel==2:
-		first=observe(f,brains[0].slots,brains[0].hold)
-		brains[0].step(dt,battle,f,b,opponent)
-		d=brains[0].direction
-	brains[1].step(dt,battle,b,f,first)
-	battle.tick(dt,d,brains[1].direction)
-	if f.hp<=0 or b.hp<=0 or battle.elapsed>=60: finish_round()
+		League.step(battle,brains[0],brains[1],dt)
+	else:
+		brains[1].step(dt,battle,b,f,League.obs(f,slots,hold))
+		battle.tick(dt,d,brains[1].direction)
+		brains[1].sync(b)
+	if f.hp<=0 or b.hp<=0 or battle.elapsed>=60:
+		finish_round()
+		if duel==2 and schedule>0 and sum_wins()%schedule==0:
+			meter=Meter.new(stats.q,sum_wins(),per_pair)
+			measuring=true
+
+func sync_player():
+	var f=battle.player
+	if f.interrupt>0:
+		if trace.size()>0:
+			marked=true
+			if f.interrupt==2:
+				trace=[]
+				notify("Nét vẽ bị ngắt!")
+		if pending>=0 and (pending==3 or f.interrupt==2):
+			pending=-1
+			notify("Nét vẽ bị ngắt!")
+		f.interrupt=0
+	if f.copied>=0:
+		var j=slots.find(-1)
+		if j<0: j=hold.find(hold.min())
+		slots[j]=f.copied
+		hold[j]=R.HOLD[job]
+		notify("Đã chép "+R.title(job,f.copied)+" vào ô "+str(j+1))
+		f.copied=-1
 
 func simulate(dt):
 	if winner>=0:
@@ -357,6 +411,7 @@ func simulate(dt):
 	if duel!=2 and battle.player.cd<=0: battle.player.face=1 if get_local_mouse_position().x>=battle.player.pos.x else -1
 	if duel: duel_tick(dt,d)
 	else: battle.tick(dt,d)
+	if duel!=2: sync_player()
 	if battle.audio>=0:
 		if speed==1: beep(battle.audio)
 		battle.audio=-1
@@ -373,7 +428,7 @@ func tick(dt):
 	fraction-=steps
 	for j in steps:
 		simulate(dt)
-		if winner>=0 and duel!=2: break
+		if measuring or (winner>=0 and duel!=2): break
 
 func draw_request(i):
 	if i<0 or ink<R.COST[i] or not slots.has(-1):
@@ -386,9 +441,13 @@ func draw_request(i):
 	else: load_skill(i)
 
 func _physics_process(dt):
-	if screen==2 and not guide and not paused: tick(dt)
+	if screen==2 and not guide and not paused and not measuring: tick(dt)
 
 func _process(dt):
+	if measuring:
+		if meter!=null and meter.running: meter.pump()
+		queue_redraw()
+		return
 	if not guide:
 		clock+=dt
 		timer-=dt
@@ -429,10 +488,14 @@ func line(a,b,c,w):
 	draw_circle(b,w*.5,c)
 
 func symbol(p,i,c,sz=13,k=-1):
+	i=R.skill(i)
+	if i==4:
+		txt(p.x-sz,p.y+sz*.66,"S",int(sz*2.1),c,sz*2)
+		return
 	if k<0: k=job
 	if i==0: line(p-Vector2(sz,0),p+Vector2(sz,0),c,3)
 	elif i==1:
-		var y=sz*.73*(1 if k==0 else -1)
+		var y=-sz*.73
 		line(p-Vector2(sz,y),p+Vector2(0,y),c,3)
 		line(p+Vector2(0,y),p+Vector2(sz,-y),c,3)
 	elif i==2: draw_arc(p,sz*.86,0,TAU,42,c,3,true)
@@ -479,6 +542,18 @@ func hero(at,sc,dir,k,moving=false,attacking=0.0,airborne=false,custom=true):
 		draw_polyline([Vector2(18,-90),pull,Vector2(18,-28)],DARK,1.5,true)
 		line(pull,Vector2(52,-60),DARK,1.8)
 		draw_colored_polygon([Vector2(56,-60),Vector2(46,-64),Vector2(46,-56)],DARK)
+	elif k==2:
+		line(a,Vector2(-16,-43),DARK,6)
+		line(a,Vector2(20,-47),DARK,7)
+		var u=Vector2.from_angle(-1.2+attacking*1.5)
+		var h=Vector2(20,-47)
+		var n=u.orthogonal()
+		line(h-u*23,h+u*36,DARK,5)
+		line(h+u*29,h+u*34,BLUE,9)
+		draw_colored_polygon([h+u*35+n*6,h+u*35-n*6,h+u*55+n*3],DARK)
+		line(Vector2(-19,-91),Vector2(19,-91),DARK,5)
+		draw_colored_polygon([Vector2(-15,-92),Vector2(14,-92),Vector2(-6,-109)],DARK)
+		draw_circle(h+u*56+n*3,3,BLUE)
 	else:
 		var hand=Vector2(21+attacking*10,-46)
 		line(a,Vector2(-13,-45),DARK,6)
@@ -502,6 +577,9 @@ func draw_ellipse_shadow(sz):
 
 func _draw():
 	hot=[]
+	if measuring:
+		meter_ui()
+		return
 	if screen in [0,1]:
 		button(75,29,154,44,"Sổ tay   [G]","guide")
 		txt(250,60,"INK  /  DUEL",25,DARK)
@@ -554,30 +632,61 @@ func editor():
 	button(748+diff,557,402-diff,52,"Lưu nhân vật  →","save",DARK,19)
 
 func select_job():
-	txt(0,126,"Chọn hệ chiến đấu",39,DARK,1280)
-	for i in 2:
-		var x=124+i*528
-		var c=DARK
-		card(x,163,504,376,i==job)
-		hot.append([Rect2(x,163,504,376),"archer" if i==0 else "sword"])
-		draw_circle(Vector2(x+119,322),89,LIGHT)
-		hero(Vector2(x+111,407),1.76,1,i)
-		txt(x+222,218,R.CLASSES[i],31,c)
-		txt(x+222,251,"Tầm xa  /  Giữ 5 giây" if i==0 else "Cận chiến  /  Giữ 8 giây",17,MUTED)
+	txt(0,126,"Chọn hệ chiến đấu",36,DARK,1280)
+	for i in 3:
+		var x=88+i*390
+		var key=["archer","sword","paint"][i]
+		card(x,157,365,373,i==job)
+		hot.append([Rect2(x,157,365,373),key])
+		txt(x+19,200,R.CLASSES[i],28)
+		txt(x+20,230,["Tầm xa","Cận chiến","Kiểm soát"][i]+"   /   Giữ %d giây"%R.HOLD[i],16,MUTED)
+		draw_circle(Vector2(x+88,328),72,LIGHT)
+		hero(Vector2(x+79,396),1.36,1,i)
 		for j in 3:
-			var val=[R.HP[i],R.SPEED[i],R.ARMOR[i]][j]
-			txt(x+222,295+45*j,["Máu","Tốc độ","Phòng thủ"][j],16)
-			txt(x+386,295+45*j,str(val)+[""," px/s","%"][j],16,c)
-			box(x+222,304+45*j,235,6,LIGHT,3)
-			box(x+222,304+45*j,235.0*val/[500,320,30][j],6,RED if j==0 else c,3)
-		for j in 4:
-			symbol(Vector2(x+24+j*116,448),j,BLUE,8,i)
-			txt(x+38+j*116,453,R.SKILLS[i][j],13)
-		button(x+21,477,462,44,"Đã chọn" if job==i else "Chọn "+R.CLASSES[i],"archer" if i==0 else "sword",c if job==i else MUTED)
-	card(124,563,1032,85)
-	txt(157,612,nick if nick else "Khách",22,DARK)
-	txt(420,614,"ĐẤU BOT" if duel else "LUYỆN TẬP",17,MUTED,290)
-	button(783,579,345,52,"Đấu bot   →" if duel==1 else "Vào sân tập   →","start",DARK,21)
+			var v=[R.HP[i],R.SPEED[i],R.ARMOR[i]][j]
+			txt(x+172,282+46*j,["Máu","Tốc độ","Giáp"][j],15)
+			txt(x+265,282+46*j,str(v)+[""," px/s","%"][j],15)
+			box(x+172,291+46*j,165,5,LIGHT)
+			box(x+172,291+46*j,165.0*v/[550,330,35][j],5,RED if j==0 else DARK)
+		for j in 5: symbol(Vector2(x+46+68*j,432),R.ORDER[j],BLUE,11,i)
+		button(x+16,465,333,46,"Đã chọn" if i==job else "Chọn "+R.CLASSES[i],key,DARK if i==job else MUTED)
+	card(88,557,1145,89)
+	txt(115,609,nick if nick else "Khách",19)
+	if duel: button(422,575,338,51,"Đối thủ   /   "+R.CLASSES[enemy_class]+"    →","enemy",MUTED)
+	else: txt(422,610,"LUYỆN TẬP",16,MUTED,338)
+	button(834,575,366,51,"Đấu bot   →" if duel else "Vào sân tập   →","start",DARK,21)
+
+func paint_objects():
+	for post in Arena.POSTS:
+		line(post-Vector2(24,0),post+Vector2(24,0),DARK,4)
+		draw_circle(post,8,PAPER)
+		draw_circle(post,8,DARK,false,2,true)
+		for i in 4: line(post+Vector2(-20+i*12,3),post+Vector2(-24+i*12,9),MUTED,1)
+	for o in battle.objects:
+		var p=o.p
+		match o.kind:
+			"wall":
+				box(p.x-10,p.y-185,20,208,DARK,4)
+				for j in 8: line(p-Vector2(12,170-j*24),p+Vector2(13,-176+j*24),BLUE,3)
+			"clone":
+				draw_circle(p-Vector2(0,75),15,Color("65235deb"))
+				var c=Color("235deb88")
+				line(p-Vector2(0,63),p-Vector2(0,32),c,8)
+				for j in [-1,1]:
+					line(p-Vector2(0,32),p+Vector2(j*18,0),c,6)
+					line(p-Vector2(0,55),p+Vector2(j*26,-39),c,5)
+			"well":
+				draw_circle(p,175,Color("235deb12"))
+				for j in 5:
+					var a=clock*3+1.256*j
+					var pts=PackedVector2Array()
+					for n in 30: pts.append(p+Vector2.from_angle(a+n*.087)*(4+5.6*n))
+					draw_polyline(pts,Color("235deb88"),3,true)
+			"bomb":
+				draw_circle(p,R.RADIUS,Color("de354526"))
+				draw_arc(p,R.RADIUS,0,TAU,80,RED,3,true)
+				draw_arc(p,R.RADIUS*o.life/.6,0,TAU,80,RED,4,true)
+		txt(p.x-30,p.y-12,"%.1f"%o.life,15,RED if o.kind=="bomb" else BLUE,60)
 
 func dummy(f):
 	draw_set_transform(f.pos,f.flash*.9 if f.hp>0 else 1.4)
@@ -613,7 +722,7 @@ func status(f):
 		for j in 3: draw_arc(f.pos-Vector2(0,j*9),20,0,TAU,24,BLUE,2,true)
 	var label=""
 	if f.boost>0: label="Tăng tốc %.1f"%f.boost
-	if f.slow>0: label="Chậm 40%% · %.1f"%f.slow
+	if f.slow>0: label="Chậm 35%% · %.1f"%f.slow
 	if f.root>0: label="Trói · %.1f"%f.root
 	if label!="":
 		var x=clamp(f.pos.x-68,59,1130)
@@ -623,14 +732,16 @@ func status(f):
 func field():
 	var f=battle.player
 	var b=battle.enemy
+	paint_objects()
 	for t in battle.traps:
+		if t.src!=f and duel!=2: continue
 		draw_circle(t.p,48,Color("235deb12"))
 		draw_arc(t.p,48,0,TAU*t.life/6,60,Color("235deb90"),2,true)
 		txt(t.p.x-40,t.p.y+6,"%.1f"%t.life,15,BLUE,80)
-	if job==1 and slots[slot]==3:
+	if R.owner(job,slots[slot])==1 and R.skill(slots[slot])==3:
 		draw_arc(f.body(),380,0,TAU,128,Color("235deb55"),2,true)
 		if f.body().distance_to(b.body())<=380: draw_circle(b.body(),68,BLUE,false,2,true)
-	if job==0 and slots[slot]==2:
+	if R.skill(slots[slot])==2 and R.owner(job,slots[slot])!=1:
 		draw_circle(get_local_mouse_position().clamp(Arena.FIELD.position,Arena.FIELD.end),48,BLUE,false,2,true)
 	if duel: duelist(b,1)
 	else: dummy(b)
@@ -644,7 +755,14 @@ func field():
 	status(f)
 	for a in battle.arrows:
 		var u=a.vel.normalized()
-		if a.kind=="wave":
+		if a.kind in ["orb","mimic"]:
+			draw_circle(a.p,9 if a.kind=="orb" else 14,BLUE)
+			line(a.p,a.p-u*24,Color("235deb66"),7)
+			if a.kind=="mimic": symbol(a.p,4,PAPER,9)
+		elif a.kind=="hook":
+			line(a.src.body(),a.p,DARK,2)
+			draw_arc(a.p,9,0,PI*1.45,18,BLUE,4,true)
+		elif a.kind=="wave":
 			draw_arc(a.p-u*45,52,u.angle()-.72,u.angle()+.72,25,BLUE,7,true)
 		else:
 			line(a.p-u*(162 if a.kind=="rail" else 45),a.p,DARK if a.kind=="normal" else BLUE,7 if a.kind=="rail" else 4)
@@ -655,6 +773,12 @@ func field():
 		var c=Color(BLUE,t)
 		var v=e[3]
 		match e[0]:
+			"bomb":
+				draw_circle(e[1],v,Color(RED,.32*t))
+				draw_arc(e[1],v*(1-t),0,TAU,60,RED,5,true)
+			"wind":
+				for j in 3: draw_arc(e[1],(1-t)*175+18*j,v-1.55,v+1.55,44,c,4,true)
+			"rope": line(e[1],v,c,3)
 			"hit": txt(clamp(e[1].x+(52 if duel and e[1].x<1150 else (-98 if duel else 0)),60,1220),e[1].y-46*(1-t),"−"+str(v),24,RED)
 			"bind": draw_arc(e[1],v*(1-.7*t),0,TAU,32,c,5,true)
 			"dash": line(e[1],v,c,13*t)
@@ -699,35 +823,34 @@ func player_slots():
 			symbol(Vector2(x+127,623),id,c,10)
 			txt(x+53,628,"%.1f s"%hold[j],15,c)
 			box(x+10,673,132*hold[j]/R.HOLD[job],4,c,2)
-		txt(x+12,659,"Đánh thường" if id<0 else R.SKILLS[job][id],16,fg)
-	for j in 4:
-		var x=588+j*161
-		symbol(Vector2(x+10,626),j,BLUE,10)
-		txt(x+30,632,R.SKILLS[job][j],15)
-		txt(x+30,654,"%d mực · %.1fs"%[R.COST[j],R.DRAW[j]],13,MUTED)
+		txt(x+12,659,"Đánh thường" if id<0 else R.title(job,id),15,fg)
+	for n in 5:
+		var j=R.ORDER[n]
+		var x=577+n*133
+		symbol(Vector2(x+13,626),j,BLUE,9)
+		txt(x+28,632,R.SKILLS[job][j],13)
+		txt(x+28,655,"%d mực · %.1fs"%[R.COST[j],R.DRAW[j]],12,MUTED)
 	txt(573,685,"Giữ phải vẽ   /   Cuộn đổi ô   /   Trái dùng chiêu   /   WASD di chuyển   /   Space nhảy",14,MUTED,670)
 
 func manual():
 	draw_rect(Rect2(0,0,1280,720),Color("111111aa"))
 	card(85,32,1110,650)
-	txt(125,86,"Sổ tay võ đường",32)
-	button(991,51,161,45,"Đóng   [G]","guide")
-	txt(125,127,"Giữ chuột phải vẽ một nét. Tự nạp vào ô trống từ ô đang chọn. Cuộn hoặc nhấn 1–3, nhấp trái để dùng.",17)
-	txt(125,155,"Ô trống đánh thường. Mực hồi 9/s. Hết giờ mất chiêu. Vẽ ^ hoặc mũi tên ↑ cho Kiếm sư, V cho Cung thủ.",17)
-	for k in 2:
-		var y=201+k*198
-		txt(125,y,"%s   /   Giữ %d s     ·     %s"%[R.CLASSES[k],R.HOLD[k],R.BASIC[k]],19)
-		for j in 4:
-			var yy=y+35+j*36
-			symbol(Vector2(144,yy-6),j,BLUE,11,k)
-			txt(174,yy,"%d mực"%R.COST[j],16,MUTED)
-			txt(265,yy,R.INFO[k][j],17)
-	txt(125,592,"WASD di chuyển, Space nhảy. T đổi bài tập và đặt lại sân. R tập lại. Esc hủy nét hoặc về chọn hệ.",16,MUTED)
-	txt(125,620,"Tên bay tối đa 78% màn hình. Bẫy bám vùng sàn di chuyển. Chiêu lướt và dịch chuyển bị khóa khi trói.",16,MUTED)
-	txt(125,648,"Vẽ tối thiểu 0,2 / 0,3 / 0,4 / 0,7 giây. Bot cần thêm 0,1 giây mỗi nét. P tạm dừng. Esc về menu.",16,MUTED)
+	txt(125,87,"Sổ tay võ đường",30)
+	button(997,52,159,44,"Đóng   [G]","guide")
+	for k in 3: button(125+k*348,118,328,47,R.CLASSES[k],"book"+str(k),DARK if chapter==k else MUTED)
+	txt(125,201,R.BASIC[chapter]+"   /   Giữ chiêu %d giây"%R.HOLD[chapter],18)
+	for n in 5:
+		var j=R.ORDER[n]
+		var y=242+n*64
+		symbol(Vector2(143,y+4),j,BLUE,13)
+		txt(178,y,"%s    ·    %d mực    /    %.1f s"%[R.SKILLS[chapter][j],R.COST[j],R.DRAW[j]],17)
+		txt(178,y+23,R.INFO[chapter][j],16,MUTED)
+	txt(125,572,"Giữ phải vẽ một nét. V và ^ cùng chiêu. Cuộn hoặc nhấn 1–3 chọn ô. Nhấp trái dùng chiêu. Ô trống đánh thường.",16)
+	txt(125,604,"Đòn thường và nét ngang ở gần ngắt Z. Đòn Z xuyên phòng thủ. Bot vẽ lâu hơn 0,1 s.",16)
+	txt(125,636,"WASD di chuyển, Space nhảy. T đổi bài tập, R đặt lại, P tạm dừng, Esc về menu.",16)
 
 func menu():
-	txt(93,81,"VÕ ĐƯỜNG   /   07",17,MUTED)
+	txt(93,81,"VÕ ĐƯỜNG   /   08.1",17,MUTED)
 	button(1020,42,176,48,"Sổ tay   [G]","guide",MUTED)
 	card(714,131,480,453)
 	txt(754,188,"Chọn chế độ",29)
@@ -789,7 +912,7 @@ func panel(index):
 		box(u,91,159,48,PAPER,4,BLUE if i>=0 else RULE)
 		if i>=0:
 			symbol(Vector2(u+17,113),i,BLUE,9,f.job)
-			txt(u+34,111,R.SKILLS[f.job][i],14)
+			txt(u+34,111,R.title(f.job,i),14)
 			txt(u+34,130,"%.1f s"%times[j],13,BLUE)
 			box(u+84,123,64*times[j]/R.HOLD[f.job],4,BLUE,2)
 		else: txt(u,121,"Ô %d   ·   Trống"%(j+1),14,MUTED,159)
@@ -825,8 +948,9 @@ func duel_hud():
 		for j in stats.history.size():
 			txt(480+j*25,660,["A","B","–"][stats.history[j]],16)
 		if save_error: txt(391,686,"Lỗi ghi dữ liệu học",14,RED)
-		button(828,619,109,48,"× "+str(speed),"speed",MUTED)
-		button(956,619,260,48,"Tiếp tục [P]" if paused else "Tạm dừng [P]","pause")
+		button(741,618,147,48,"Đo tỷ lệ","meter",MUTED,17)
+		button(901,618,92,48,"× "+str(speed),"speed",MUTED)
+		button(1005,619,226,48,"Tiếp tục [P]" if paused else "Tạm dừng [P]","pause")
 	else: button(1069,203,176,38,"Tiếp tục [P]" if paused else "Tạm dừng [P]","pause",MUTED,15)
 	if winner>=0 or paused:
 		card(401,237,510,139)
@@ -836,3 +960,43 @@ func duel_hud():
 		else:
 			button(427,308,214,44,"Đấu lại","reset")
 			button(664,308,214,44,"Đổi class","back",MUTED)
+
+func meter_ui():
+	card(102,54,1094,606)
+	txt(143,111,"Đo tỷ lệ thắng",32)
+	button(992,79,166,44,"Trở lại   Esc","return",MUTED)
+	txt(144,149,"Đã học %d trận   /   3 cặp khác hệ   /   Đổi bên mỗi trận   /   Không cập nhật bảng học khi đo"%sum_wins(),16,MUTED)
+	if meter==null or not meter.running:
+		button(144,180,192,48,"%d trận / cặp"%per_pair,"sample",MUTED)
+		button(350,180,220,48,"Đo bot mới","fresh",MUTED)
+		button(585,180,247,48,"Đo sau %d trận"%sum_wins(),"measure")
+		button(849,180,45,48,"−","sooner",MUTED)
+		button(900,180,204,48,"Mỗi %d trận"%schedule if schedule else "Tự đo   /   Tắt","schedule",MUTED)
+		button(1110,180,45,48,"+","later",MUTED)
+	else:
+		button(977,180,180,48,"Hủy phép đo","cancel_eval")
+		txt(144,212,"Đang mô phỏng   %d / %d trận"%[meter.done,3*meter.count],20)
+		box(144,226,800,6,LIGHT)
+		if meter.done: box(144,226,800.0*meter.done/(3*meter.count),6,BLUE)
+	if meter==null:
+		txt(144,318,"Chọn một phép đo để bắt đầu",25)
+		txt(144,369,"Đo bot mới dùng hai bảng trống. Đo sau huấn luyện dùng bản sao bảng Q của Bot A và Bot B.",17)
+		txt(144,411,"Bấm số trận để chọn 20, 60 hoặc 200 trận mỗi cặp. Chọn chu kỳ 9, 45, 90 hoặc dùng − / +.",17)
+		txt(144,453,"Bấm Trở lại để tiếp tục tự đấu. Khi đến mốc, trò chơi tạm dừng và đo tự động.",17)
+	else:
+		txt(144,277,("Bot mới" if meter.fresh else "Sau %d trận học"%meter.at_round)+"   /   %d trận đã đo"%meter.done,20)
+		for j in 3:
+			var y=318+j*49
+			var share=100.0*meter.wins[j]/max(1,meter.done)
+			txt(144,y,R.CLASSES[j],18)
+			box(295,y-14,610,16,LIGHT,3)
+			if share>0: box(295,y-14,6.1*share,16,BLUE,3)
+			draw_line(Vector2(498,y-21),Vector2(498,y+6),DARK,2)
+			txt(935,y,"%d thắng    %.1f%%"%[meter.wins[j],share],17)
+		for j in 3:
+			var pair=League.PAIRS[j]
+			txt(144,474+j*35,R.CLASSES[pair[0]]+"   /   "+R.CLASSES[pair[1]],16)
+			txt(456,474+j*35,"%d   –   %d       Hòa  %d"%meter.pairs[j],17)
+		txt(812,495,"Thời lượng trung bình",15,MUTED)
+		txt(812,532,"%.1f giây"%(meter.mean/max(1,meter.done)),24)
+	txt(144,606,"Tỷ lệ = số lần class thắng / tổng số trận cả ba cặp. Vạch đen ở 33,3%. Hòa được tính riêng.",16,MUTED)
