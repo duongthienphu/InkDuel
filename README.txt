@@ -1,10 +1,18 @@
-INK DUEL 0.8.1   /   Võ đường ba hệ
+INK DUEL 0.11   /   Võ đường ba hệ
 
 CHẠY GAME
 Windows x64 – Giải nén vào thư mục có quyền ghi. Chạy InkDuel.exe cùng thư mục với InkDuel.pck.
-Mã nguồn – Import project.godot trong Godot 4.4.1 hoặc 4.8, nhấn F5. Mở dự án v08 riêng để tránh trộn file với v07.
+Mã nguồn – Import project.godot trong Godot 4.4.1 hoặc 4.8, nhấn F5. Import thư mục InkDuel-v011 riêng và giữ nguyên bản cũ.
 Menu có Thiết kế nhân vật, Luyện tập, Đấu bot và Huấn luyện AI. Trong Đấu bot bấm nút Đối thủ để đổi hệ, kể cả cùng hệ.
 Phụ kiện chỉ thay đổi hình vẽ. Hồ sơ lưu trong user://duelist.cfg. Bảng Q của hai bot lưu ở dojo.cfg cạnh project.godot hoặc cạnh InkDuel.exe sau mỗi trận tự đấu. Bản 0.8 dùng bảng mới vì số chiêu và trạng thái đã đổi. Nếu có dojo.cfg bản 0.7 ngay trong thư mục chạy, game sao lưu thành dojo.cfg.v7-*.bak trước khi tạo bảng mới.
+
+THIẾT KẾ NHÂN VẬT 0.11
+Giữ chuột trái vẽ tự do trong vùng giấy ở cả hai chế độ. Có thể vẽ đè lên mẫu, nối hai chân, vẽ thêm cánh, đuôi, tóc, hoặc tự vẽ toàn thân khi tắt mẫu. Khi đi ra mép giấy, nét dừng tại mép. Nút Mẫu không xóa hình vẽ. Nếu tắt mẫu, chỉ cần một nét và tên để lưu. Không bắt buộc đủ sáu phần.
+Tự động gắn từng điểm của cùng một nét với các xương lân cận. Bạn có thể vẽ liền qua vai, hông, khuỷu và gối. Các điểm xa khung thường đi theo thân. Nếu hồ sơ cũ bị gắn cứng vào từng phần, chọn Gắn lại tất cả để thử chuyển toàn bộ nét sang tự động. Thử Chạy, Nhảy và Ra đòn. Có thể Hoàn tác trước khi lưu để lấy lại các liên kết thủ công.
+Muốn phụ kiện đi theo một khớp cụ thể, chọn phần tương ứng trước khi vẽ. Chọn Tự động để trở lại. Tẩy nét xóa cả nét khi nhấp. Hoàn tác giữ 32 thao tác. Giới hạn hiệu năng là 200 nét, 10.000 điểm tổng cộng và 2.000 điểm mỗi lần kéo.
+Tắt mẫu và chọn Chỉnh khớp. Kéo 11 chấm xanh gồm đầu, vai chung, hông, hai khuỷu tay, hai cổ tay, hai gối và hai cổ chân. Vòng tròn khi kéo cho biết giới hạn quanh vị trí gốc. Phạm vi theo đơn vị trong game là 10 px ở đầu, 6 ở vai, hông và gối, 8 ở khuỷu và cổ chân, 11 ở cổ tay. Cổ chân không xuống dưới đất. Nét mực đứng yên trong lúc kéo để căn xương dưới hình. Thả để gán lại các nét tự động. Khớp đã chỉnh chỉ dùng khi tắt mẫu. Bật mẫu không xóa thiết lập. Đặt lại khung giữ nguyên nét. Chọn Xong, rồi thử Chạy, Nhảy, Ra đòn. Có thể ẩn khung mờ khi vẽ.
+Trong Luyện tập và Đấu bot, nút Focus hoặc phím F tạm ẩn hình tự vẽ và dùng stickman chuẩn. Bấm lần nữa để khôi phục. Tùy chọn này chỉ có hiệu lực trong phiên chơi. Hitbox nhận đạn vẫn là 38 × 94. Các chỉ số, kỹ năng, AI không phụ thuộc ngoại hình.
+Hồ sơ cũ được đọc từ user://duelist.cfg. Nếu cần tiếp tục huấn luyện, sao chép dojo.cfg từ thư mục cũ sang thư mục mới khi đã tắt game. Kiểm thử bằng godot --headless --script tests/rig_test.gd
 
 ĐIỀU KHIỂN
 WASD di chuyển, Space nhảy. Giữ chuột phải vẽ một nét, thả để nạp. Ô đang chọn đã có chiêu thì tự tìm ô trống kế tiếp. Cuộn hoặc 1–3 chọn ô. Chuột trái dùng chiêu, ô trống đánh thường. G mở sổ tay. T đổi bài tập. P tạm dừng đấu. R đặt lại. Esc đóng bảng hoặc về menu.
@@ -44,4 +52,3 @@ Kiểm tra tích hợp bằng godot --script tests/test.gd
 
 BẢN 0.8.1 – TỐC HỌA
 V và ^ cùng nạp chiêu thứ hai. S chấp nhận vòng cong trên ngắn, Z chấp nhận đuôi kéo dài hoặc hơi chếch lên. Vẽ liền một nét theo chiều thuận hoặc ngược. Nếu S bị bỏ sót, rê nhẹ sang phải ở giữa trước khi kéo đuôi sang trái. Game ghi sự kiện chuột giữa các khung hình. Không thay đổi thông số chiến đấu hoặc dữ liệu học v0.8.
-Để cập nhật dự án v0.8 chưa chỉnh sửa, chép rules.gd và main.gd mới vào thư mục dự án cũ. Nếu dùng bản Windows v0.8, chỉ cần thay InkDuel.pck khi đã tắt game. Giữ nguyên dojo.cfg.

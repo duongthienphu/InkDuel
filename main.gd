@@ -9,8 +9,24 @@ const MUTED=Color("555555")
 const RULE=Color("bcbcbc")
 const LIGHT=Color("eeeeee")
 const COLORS=[DARK,Color("393939"),MUTED,Color("818181"),Color("adadad"),Color("d7d7d7"),PAPER]
-const PAD=Rect2(108,144,560,472)
-const BASE=Vector2(388,522)
+const PAD=Rect2(94,164,576,409)
+const BASE=Vector2(382,538)
+const Rig=preload("res://rig.gd")
+const ZOOM=3.05
+const WIDTHS=[5,10,17]
+var base_on=true
+var part=-1
+var history=[]
+var last_part=""
+var preview=0
+var show_box=false
+var erasing=false
+var offsets=Rig.neutral()
+var adjusting=false
+var drag=-1
+var grab=Vector2.ZERO
+var focus_mode=false
+var show_rig=true
 const Arena=preload("res://arena.gd")
 const SAVE="user://duelist.cfg"
 const League=preload("res://league.gd")
@@ -28,6 +44,10 @@ var guide=false
 var nick=""
 var entry=LineEdit.new()
 var strokes=[]
+var bindings=[]
+var stride=0.0
+var walk_blend=0.0
+var air_blend=0.0
 var pen=0
 var width_id=1
 var trace=[]
@@ -50,8 +70,8 @@ func _ready():
 	bg.z_index=-1
 	add_child(bg)
 	add_child(entry)
-	entry.position=Vector2(748,237)
-	entry.size=Vector2(402,48)
+	entry.position=Vector2(714,156)
+	entry.size=Vector2(459,42)
 	entry.max_length=12
 	entry.placeholder_text="Nhập tên nhân vật"
 	entry.add_theme_font_size_override("font_size",21)
@@ -82,16 +102,90 @@ func _ready():
 func beep(i):
 	sound[i].play()
 
+func rest_pose():
+	return Rig.pose() if base_on else Rig.adjust(Rig.pose(),offsets)
+
+func rebind():
+	bindings.clear()
+	var rest=rest_pose()
+	var updated=[]
+	for s in strokes:
+		updated.append([s[0],s[1],s[2],Rig.assign(s[0],s[4],rest),s[4]])
+	strokes=updated
+	last_part=""
+
+func pick_joint(p):
+	var rest=rest_pose()
+	var nearest=18.0
+	for i in Rig.HANDLES.size():
+		var h=Rig.HANDLES[i]
+		var dist=p.distance_to(BASE+rest[h[0]][h[1]]*ZOOM)
+		if dist<nearest:
+			drag=i
+			nearest=dist
+	if drag>=0:
+		remember()
+		grab=p-offsets[drag]*ZOOM
+	else: notify("Kéo một chấm xanh để di chuyển khớp.")
+
+func stop_drag():
+	if drag>=0:
+		drag=-1
+		rebind()
+
+func remember():
+	bindings.clear()
+	history.append([strokes.duplicate(),base_on,offsets.duplicate()])
+	if history.size()>32: history.pop_front()
+
+func commit_trace():
+	var pts=PackedVector2Array()
+	for p in trace: pts.append((p-BASE)/ZOOM)
+	trace=[]
+	var count=pts.size()
+	for s in strokes: count+=s[0].size()
+	if count>10000 or strokes.size()>=200:
+		notify("Đã đầy bản vẽ. Hãy tẩy bớt nét.")
+		return
+	var j=Rig.assign(pts,part,rest_pose())
+	remember()
+	strokes.append([pts,COLORS[pen],WIDTHS[width_id]/ZOOM,j,part])
+	last_part=Rig.NAMES[j] if part>=0 else "Tự động"
+
+func erase_at(p):
+	for i in range(strokes.size()-1,-1,-1):
+		var s=strokes[i]
+		if Rig.gap((p-BASE)/ZOOM,s[0])<=s[2]*.5+3:
+			remember()
+			strokes.remove_at(i)
+			return
+
 func load_profile():
+	bindings.clear()
+	base_on=true
+	strokes=[]
+	offsets=Rig.neutral()
 	var cfg=ConfigFile.new()
-	if cfg.load(SAVE)==OK:
-		nick=cfg.get_value("player","name","")
-		strokes=cfg.get_value("player","ink",[])
+	if cfg.load(SAVE)!=OK: return
+	nick=cfg.get_value("player","name","")
+	base_on=cfg.get_value("player","base",true)
+	var saved=cfg.get_value("player","offsets",Rig.neutral())
+	if saved is PackedVector2Array and saved.size()==offsets.size():
+		for i in offsets.size():
+			if saved[i].is_finite(): offsets[i]=Rig.bound(i,saved[i])
+	for s in cfg.get_value("player","ink",[]):
+		if s[0].is_empty(): continue
+		var choice=s[4] if s.size()>4 else (s[3] if s.size()>3 else -1)
+		strokes.append([s[0],s[1],s[2],1,choice])
+	rebind()
 
 func save_profile():
 	var n=entry.text.strip_edges()
 	if n=="": return notify("Nhập tên trước khi lưu.")
+	if not base_on and strokes.is_empty(): return notify("Vẽ ít nhất một nét hoặc bật mẫu.")
 	var cfg=ConfigFile.new()
+	cfg.set_value("player","offsets",offsets)
+	cfg.set_value("player","base",base_on)
 	cfg.set_value("player","name",n)
 	cfg.set_value("player","ink",strokes)
 	if cfg.save(SAVE)!=OK: return notify("Không thể lưu hồ sơ.")
@@ -105,7 +199,16 @@ func switch(s):
 	guide=false
 	timer=0
 	entry.visible=s==0
-	if s==0: entry.text=nick
+	if s==0:
+		entry.text=nick
+		history=[]
+		preview=0
+		part=-1
+		erasing=false
+		last_part=""
+		adjusting=false
+		drag=-1
+		show_rig=true
 	else: entry.release_focus()
 	if s==2:
 		mode=0
@@ -113,6 +216,8 @@ func switch(s):
 	queue_redraw()
 
 func reset():
+	walk_blend=0.0
+	air_blend=0.0
 	pending=-1
 	winner=-1
 	paused=false
@@ -129,7 +234,24 @@ func notify(s):
 	note=s
 	timer=1.65
 
+func _notification(what):
+	if what==NOTIFICATION_APPLICATION_FOCUS_OUT:
+		stop_drag()
+		trace=[]
+
 func _input(e):
+	if drag>=0:
+		if e is InputEventMouseMotion:
+			offsets[drag]=Rig.bound(drag,(e.position-grab)/ZOOM)
+			return
+		if e is InputEventMouseButton and e.button_index==MOUSE_BUTTON_LEFT and not e.pressed:
+			offsets[drag]=Rig.bound(drag,(e.position-grab)/ZOOM)
+			stop_drag()
+			return
+		if e is InputEventKey and e.pressed and e.keycode==KEY_ESCAPE:
+			drag=-1
+			action("undo")
+		return
 	if measuring and e is InputEventKey:
 		if e.pressed and e.keycode==KEY_ESCAPE: measuring=false
 		return
@@ -141,6 +263,7 @@ func _input(e):
 		elif not entry.has_focus():
 			if e.keycode==KEY_G: action("guide")
 			elif screen==2 and not guide:
+				if e.keycode==KEY_F and duel!=2: action("focus")
 				if e.keycode==KEY_P and duel: action("pause")
 				if paused or duel==2: return
 				if e.keycode==KEY_R: reset()
@@ -150,7 +273,15 @@ func _input(e):
 				if e.keycode>=KEY_1 and e.keycode<=KEY_3: slot=e.keycode-KEY_1
 		return
 	if e is InputEventMouseMotion and trace.size():
-		if (screen!=0 or PAD.grow(-9).has_point(e.position)) and trace[-1].distance_to(e.position)>2:
+		if screen==0 and not PAD.has_point(e.position):
+			trace.append(e.position.clamp(PAD.position,PAD.end))
+			commit_trace()
+			return
+		if screen==0 and trace.size()>=2000:
+			trace=[]
+			notify("Nét quá dài. Hãy chia thành các nét nhỏ.")
+			return
+		if trace[-1].distance_to(e.position)>2:
 			trace.append(e.position)
 		return
 	if not e is InputEventMouseButton: return
@@ -163,14 +294,17 @@ func _input(e):
 				return
 	if guide or measuring: return
 	if screen==0 and e.button_index==MOUSE_BUTTON_LEFT:
-		if e.pressed and PAD.grow(-9).has_point(p):
+		if preview: return
+		if e.pressed and PAD.has_point(p):
 			entry.release_focus()
-			trace=[p]
+			if adjusting: pick_joint(p)
+			elif erasing: erase_at(p)
+			else: trace=[p]
 		elif not e.pressed and trace.size():
-			var pts=PackedVector2Array()
-			for q in trace: pts.append((q-BASE)/3.1)
-			strokes.append([pts,COLORS[pen],[5,10,17][width_id]/3.1])
-			trace=[]
+			if trace[-1].distance_to(p)>.1: trace.append(p)
+			trace[-1]=trace[-1].clamp(PAD.position,PAD.end)
+			commit_trace()
+		return
 	if screen!=2 or duel==2 or paused or winner>=0 or pending>=0: return
 	if e.button_index==MOUSE_BUTTON_RIGHT:
 		if e.pressed:
@@ -210,7 +344,9 @@ func action(a):
 		paused=not paused
 		trace=[]
 	elif a=="speed": speed=.25 if speed==4 else speed*2
-	elif a.begins_with("color"): pen=int(a.right(1))
+	elif a.begins_with("color"):
+		pen=int(a.right(1))
+		erasing=false
 	elif a.begins_with("size"): width_id=int(a.right(1))
 	elif a.begins_with("slot"): slot=int(a.right(1))
 	elif a=="guide":
@@ -219,8 +355,60 @@ func action(a):
 		trace=[]
 		entry.visible=screen==0 and not guide
 		timer=0
-	elif a=="undo": strokes.pop_back()
-	elif a=="clear": strokes=[]
+	elif a=="undo" and history.size():
+		bindings.clear()
+		var before=history.pop_back()
+		strokes=before[0]
+		base_on=before[1]
+		offsets=before[2]
+		last_part=""
+		if base_on: adjusting=false
+	elif a=="clear":
+		remember()
+		strokes=[]
+	elif a=="base":
+		remember()
+		base_on=not base_on
+		adjusting=false
+		preview=0
+		show_rig=true
+		rebind()
+	elif a=="joints" and not base_on:
+		adjusting=not adjusting
+		erasing=false
+		preview=0
+		part=-1
+	elif a=="auto_all":
+		if strokes.is_empty(): return notify("Chưa có nét để gắn lại.")
+		remember()
+		for i in strokes.size():
+			var s=strokes[i]
+			strokes[i]=[s[0],s[1],s[2],s[3],-1]
+		part=-1
+		rebind()
+		notify("Đã gắn tự động toàn bộ nét. Chọn Hoàn tác để khôi phục.")
+	elif a=="align":
+		remember()
+		offsets=Rig.neutral()
+		rebind()
+	elif a=="skeleton": show_rig=not show_rig
+	elif a=="focus":
+		focus_mode=not focus_mode
+		notify("Focus bật · Hiện mẫu chuẩn" if focus_mode else "Focus tắt · Hiện hình tự vẽ")
+	elif a=="erase":
+		adjusting=false
+		preview=0
+		erasing=not erasing
+	elif a=="hitbox": show_box=not show_box
+	elif a.begins_with("bone"):
+		adjusting=false
+		part=int(a.right(1))-1
+		preview=0
+		erasing=false
+	elif a.begins_with("view"):
+		adjusting=false
+		preview=int(a.right(1))
+	elif a=="weapon": job=(job+1)%3
 	elif a=="save": save_profile()
 	
 	elif a=="edit": switch(0)
@@ -450,6 +638,12 @@ func _process(dt):
 		return
 	if not guide:
 		clock+=dt
+		if screen==2 and battle!=null and not paused:
+			var f=battle.player
+			var running=f.walking and f.height<=0
+			walk_blend=move_toward(walk_blend,1.0 if running else 0.0,dt*8.5)
+			air_blend=move_toward(air_blend,1.0 if f.height>0 else 0.0,dt*12.0)
+			stride=fmod(stride+dt*15*walk_blend,TAU)
 		timer-=dt
 	queue_redraw()
 
@@ -505,69 +699,106 @@ func symbol(p,i,c,sz=13,k=-1):
 		draw_polyline([p-a,p+b,p-b,p+a],c,3,true)
 
 func paint(pts,c,w):
+	if pts.is_empty(): return
 	if pts.size()>1: draw_polyline(pts,c,w,true)
-	for p in pts: draw_circle(p,w*.5,c)
+	draw_circle(pts[0],w*.5,c,true,-1,true)
+	if pts.size()>1: draw_circle(pts[-1],w*.5,c,true,-1,true)
+	for i in range(1,pts.size()-1):
+		var a=pts[i]-pts[i-1]
+		var b=pts[i+1]-pts[i]
+		if a.dot(b)<.985*sqrt(a.length_squared()*b.length_squared()):
+			draw_circle(pts[i],w*.5,c,true,-1,true)
 
 func hero(at,sc,dir,k,moving=false,attacking=0.0,airborne=false,custom=true):
 	draw_set_transform(at,0,Vector2(dir*sc,sc))
 	if not airborne: draw_ellipse_shadow(34)
 	var step=sin(clock*15) if moving else 0.0
+	var player_view=screen==2 and custom
+	if player_view: step=sin(stride)*smoothstep(0.0,1.0,walk_blend)
 	var sway=0 if k<0 else sin(clock*3)*1.4-abs(step)*3
-	var hip=Vector2(0,-34+sway)
-	for f in [-1,1]:
-		var foot=Vector2(f*(17+step*14),-3-min(0,f*step)*-9)
-		var knee=hip.lerp(foot,.52)+Vector2(4+abs(step)*4,0)
-		line(hip,knee,DARK,7)
-		line(knee,foot,DARK,6)
-		line(foot,foot+Vector2(5,0),DARK,6)
+	if screen==2 and focus_mode: custom=false
+	var rest=rest_pose() if custom else Rig.pose()
+	var bones=Rig.pose(k,step,sway,attacking,airborne)
+	if player_view or (screen==0 and preview==2):
+		var blend=smoothstep(0.0,1.0,air_blend) if player_view else smoothstep(0.0,.45,abs(sin(clock*3)))
+		var ground=Rig.pose(k,step,sway,attacking,false)
+		var air=Rig.pose(k,step,sway,attacking,true)
+		for j in [4,5]:
+			for i in [1,2]: bones[j][i]=ground[j][i].lerp(air[j][i],blend)
+	if custom and not base_on: Rig.adjust(bones,offsets)
+	var original=not custom or base_on
+	var editing=screen==0 and k<0
+	if original or (editing and show_rig):
+		var c=DARK if original else Color("c3c3c3")
+		for j in [4,5,1,2,3]:
+			var limb=bones[j]
+			for i in range(1,limb.size()):
+				var thickness=10 if j==1 else (7 if j>=4 and i==1 else 6)
+				line(limb[i-1],limb[i],c,thickness if original else 1.4)
+			if j>=4 and original: line(limb[-1],limb[-1]+Vector2(5,0),c,6)
+		draw_circle(bones[0][0],16,c,original,-1 if original else 1.4,true)
+		if original: line(bones[0][0]+Vector2(5,0),bones[0][0]+Vector2(11,-1),PAPER,2.5)
+		if k>=0:
+			var flap=sin(clock*7)*4
+			var a=bones[2][0]
+			draw_colored_polygon([a,a+Vector2(-24,-6),a+Vector2(-48,flap),a+Vector2(-36,flap+3),a+Vector2(-41,flap+9),a+Vector2(-23,3),a+Vector2(0,8)],MUTED)
+	if custom:
+		var frame=Rig.transforms(rest,bones)
+		if not editing and bindings.size()!=strokes.size():
+			bindings.clear()
+			for s in strokes: bindings.append(Rig.bind_stroke(s[0],s[4],rest))
+		for i in strokes.size():
+			var s=strokes[i]
+			var points=s[0] if editing else Rig.deform(bindings[i],frame)
+			var shade=s[1].get_luminance()
+			paint(points,Color(shade,shade,shade),s[2])
+	if editing:
+		if adjusting:
+			for limb in bones:
+				if limb.size()>1: draw_polyline(limb,BLUE,.75,true)
+			draw_circle(bones[0][0],16,BLUE,false,.6,true)
+			for i in Rig.HANDLES.size():
+				var h=Rig.HANDLES[i]
+				var q=bones[h[0]][h[1]]
+				if drag==i:
+					draw_circle(q-offsets[i],Rig.RADII[i],Color(.15,.35,.95,.12))
+					draw_circle(q-offsets[i],Rig.RADII[i],BLUE,false,.45)
+				draw_circle(q,3.4,PAPER)
+				draw_circle(q,2.6,BLUE)
+				draw_circle(q,1,PAPER)
+		elif part>=0:
+			var chain=bones[part]
+			if part==0: draw_arc(chain[0],16,0,TAU,60,BLUE,.55,true)
+			else: draw_polyline(chain,BLUE,.7,true)
+		if show_box: draw_rect(Rect2(-19,-94,38,94),BLUE,false,.55)
 	draw_set_transform(at+Vector2(0,sway*sc),0,Vector2(dir*sc,sc))
-	line(Vector2(0,-34),Vector2(0,-68),DARK,10)
-	var a=Vector2(0,-62)
-	if k>=0:
-		var flap=sin(clock*7)*4
-		draw_colored_polygon([a,a+Vector2(-24,-6),a+Vector2(-48,flap),a+Vector2(-36,flap+3),a+Vector2(-41,flap+9),a+Vector2(-23,3),a+Vector2(0,8)],MUTED)
-	draw_circle(Vector2(0,-81),16,DARK,true,-1,true)
-	line(Vector2(5,-81),Vector2(11,-82),PAPER,2.5)
-	if k<0:
-		for f in [-1,1]:
-			line(a,Vector2(f*21,-49),DARK,6)
-			line(Vector2(f*21,-49),Vector2(f*32,-31),DARK,6)
-	elif k==0:
-		var grip=Vector2(38,-59)
-		line(a,grip,DARK,6)
-		var pull=Vector2(2+attacking*21,-60)
-		line(a,Vector2(-17,-52),DARK,6)
-		line(Vector2(-17,-52),pull,DARK,5)
+	if k==0:
+		var pull=bones[2][-1]-Vector2(0,sway)
+		var shift=bones[3][-1]-Vector2(38,-59+sway)
+		draw_set_transform(at+Vector2(dir*shift.x,(sway+shift.y))*sc,0,Vector2(dir*sc,sc))
+		pull-=shift
 		draw_arc(Vector2(4,-59),34,-1.14,1.14,32,DARK,4,true)
 		draw_polyline([Vector2(18,-90),pull,Vector2(18,-28)],DARK,1.5,true)
 		line(pull,Vector2(52,-60),DARK,1.8)
 		draw_colored_polygon([Vector2(56,-60),Vector2(46,-64),Vector2(46,-56)],DARK)
 	elif k==2:
-		line(a,Vector2(-16,-43),DARK,6)
-		line(a,Vector2(20,-47),DARK,7)
 		var u=Vector2.from_angle(-1.2+attacking*1.5)
-		var h=Vector2(20,-47)
+		var h=bones[3][-1]-Vector2(0,sway)
 		var n=u.orthogonal()
 		line(h-u*23,h+u*36,DARK,5)
 		line(h+u*29,h+u*34,BLUE,9)
 		draw_colored_polygon([h+u*35+n*6,h+u*35-n*6,h+u*55+n*3],DARK)
-		line(Vector2(-19,-91),Vector2(19,-91),DARK,5)
-		draw_colored_polygon([Vector2(-15,-92),Vector2(14,-92),Vector2(-6,-109)],DARK)
+		var hat=bones[0][0]-Rig.HEAD-Vector2(0,sway)
+		line(hat+Vector2(-19,-91),hat+Vector2(19,-91),DARK,5)
+		draw_colored_polygon([hat+Vector2(-15,-92),hat+Vector2(14,-92),hat+Vector2(-6,-109)],DARK)
 		draw_circle(h+u*56+n*3,3,BLUE)
-	else:
-		var hand=Vector2(21+attacking*10,-46)
-		line(a,Vector2(-13,-45),DARK,6)
-		line(Vector2(-13,-45),Vector2(5,-43),DARK,6)
-		line(a,hand,DARK,7)
+	elif k==1:
+		var hand=bones[3][-1]-Vector2(0,sway)
 		var u=Vector2.from_angle(-1.02+attacking*1.62)
 		var n=u.orthogonal()
 		line(hand-u*10,hand+u*54,DARK,6)
 		line(hand+u*9,hand+u*54,PAPER,2)
 		line(hand+u*7+n*8,hand+u*7-n*8,MUTED,4)
-	# Render old colored accessories in graphite without changing saved data.
-	for stroke in (strokes if custom else []):
-		var shade=stroke[1].get_luminance()
-		paint(stroke[0],Color(shade,shade,shade),stroke[2])
 	draw_set_transform(Vector2.ZERO)
 
 func draw_ellipse_shadow(sz):
@@ -589,47 +820,77 @@ func _draw():
 	elif screen==1: select_job()
 	else: field()
 	if trace.size():
-		paint(trace,COLORS[pen] if screen==0 else BLUE,[5,10,17][width_id] if screen==0 else 6)
+		if screen==0:
+			paint(trace,COLORS[pen],WIDTHS[width_id])
+		else: paint(trace,BLUE,6)
 	if screen==2 and pending>=0 and winner<0:
 		box(466,537,348,39,DARK)
 		txt(466,563,"Đang vẽ  ·  %s   %.1f s"%[R.SKILLS[job][pending],wait_draw],17,PAPER,348)
 	elif timer>0 and (screen!=2 or winner<0):
 		var y=539 if screen==2 else 659
-		box(394,y,492,40,DARK)
-		txt(394,y+27,note,17,PAPER,492)
+		box(270,y,740,40,DARK)
+		txt(270,y+27,note,17,PAPER,740)
 	if guide:
 		hot=[]
 		manual()
 
 func editor():
-	card(76,102,1120,536)
+	card(74,98,1124,545)
 	Page.grid(self,PAD)
 	draw_rect(PAD,DARK,false,2)
-	txt(130,178,"KHUNG VẼ",15,MUTED)
-	txt(502,178,"%d nét vẽ"%strokes.size(),15,MUTED,144)
-	hero(BASE,3.1,1,-1)
-	txt(108,591,"Giữ chuột trái và vẽ trực tiếp lên nhân vật.",17,MUTED,560)
-	txt(748,157,"01    /    HỒ SƠ CỤC BỘ",16,DARK)
-	txt(748,205,"Tạo nhân vật" if nick=="" else "Sửa nhân vật",35)
-	txt(748,325,"Màu mực",19)
+	var span=146 if base_on else 117
+	for i in 4:
+		button(94+i*span,114,span-8,36,["Vẽ","Chạy","Nhảy","Ra đòn"][i],"view"+str(i),DARK if preview==i and not adjusting else MUTED,16)
+	if not base_on: button(562,114,108,36,"Chỉnh khớp","joints",DARK if adjusting else MUTED,15)
+	if preview:
+		var jump=abs(sin(clock*3)) if preview==2 else 0.0
+		var atk=(sin(clock*6)+1)*.5 if preview==3 else 0.0
+		var origin=Vector2(382,520-jump*65)
+		hero(origin,2.5,1,job,preview==1,atk,jump>.05)
+		if show_box: draw_rect(Rect2(origin-Vector2(47.5,235),Vector2(95,235)),BLUE,false,1.6)
+		txt(94,555,"Xem thử   /   "+R.CLASSES[job]+"   ·   Chọn Vẽ để chỉnh nét",16,MUTED,576)
+	else:
+		hero(BASE,ZOOM,1,-1)
+		var label="Bấm vào một nét để tẩy" if erasing else "Vẽ tự do trên giấy · Chọn bộ phận nếu muốn gắn nét thủ công"
+		if adjusting: label="Kéo chấm xanh để đặt khớp · Nét vẽ giữ nguyên vị trí"
+		txt(94,562,label,15,MUTED,576)
+		txt(110,192,"%d nét"%strokes.size(),15,MUTED)
+		if not adjusting and last_part!="": txt(482,192,"Vừa vẽ  /  "+last_part,14,MUTED,175)
+	button(94,586,181,39,"Mẫu  /  "+("Bật" if base_on else "Tắt"),"base",DARK if base_on else MUTED,16)
+	button(284,586,156,39,"Hitbox","hitbox",DARK if show_box else MUTED,16)
+	button(450,586,220,39,R.CLASSES[job]+"   →","weapon",MUTED,16)
+	txt(714,137,"Thiết kế nhân vật",25)
+	txt(714,231,"Gắn nét vào",17)
+	button(841,207,162,33,"Gắn lại tất cả","auto_all",MUTED,15)
+	button(1012,207,161,33,"Tự động","bone0",DARK if part==-1 else MUTED,15)
+	for j in 6:
+		button(714+(j%3)*155,250+int(j/3)*43,149,36,Rig.NAMES[j],"bone"+str(j+1),DARK if part==j else MUTED,15)
+	txt(714,364,"Màu mực",17)
 	for i in COLORS.size():
-		var p=Vector2(770+i*58,361)
-		draw_circle(p,22,DARK if pen==i else RULE,true,-1,true)
-		draw_circle(p,19,PAPER,true,-1,true)
-		draw_circle(p,16,COLORS[i],true,-1,true)
-		hot.append([Rect2(p-Vector2(23,23),Vector2(46,46)),"color"+str(i)])
-	txt(748,423,"Cỡ nét",18)
+		var p=Vector2(737+i*68,398)
+		draw_circle(p,21,DARK if pen==i and not erasing else RULE,true,-1,true)
+		draw_circle(p,18,PAPER,true,-1,true)
+		draw_circle(p,15,COLORS[i],true,-1,true)
+		hot.append([Rect2(p-Vector2(22,22),Vector2(44,44)),"color"+str(i)])
+	txt(714,459,"Cỡ nét",17)
 	for i in 3:
-		var p=Vector2(925+i*80,416)
-		box(p.x-33,396,66,40,DARK if i==width_id else LIGHT)
-		line(p-Vector2(11,0),p+Vector2(11,0),PAPER if i==width_id else DARK,[5,10,17][i])
-		hot.append([Rect2(p-Vector2(33,20),Vector2(66,40)),"size"+str(i)])
-	button(748,456,192,42,"Hoàn tác","undo",MUTED)
-	button(958,456,192,42,"Xóa nét vẽ","clear",MUTED)
-	txt(748,533,"Phụ kiện không làm thay đổi vùng trúng đòn.",16,MUTED)
-	if nick!="": button(748,557,94,52,"Hủy","cancel")
-	var diff=110 if nick!="" else 0
-	button(748+diff,557,402-diff,52,"Lưu nhân vật  →","save",DARK,19)
+		var p=Vector2(845+i*77,452)
+		box(p.x-34,433,68,38,DARK if i==width_id else LIGHT)
+		line(p-Vector2(11,0),p+Vector2(11,0),PAPER if i==width_id else DARK,WIDTHS[i])
+		hot.append([Rect2(p-Vector2(34,19),Vector2(68,38)),"size"+str(i)])
+	button(1049,433,124,38,"Tẩy nét","erase",DARK if erasing else MUTED,16)
+	button(714,485,223,39,"Hoàn tác","undo",MUTED,16)
+	button(950,485,223,39,"Xóa nét vẽ","clear",MUTED,16)
+	if base_on:
+		txt(714,554,"Tắt mẫu để tự chỉnh khớp. Vẽ tự do ở cả hai chế độ.",16,MUTED)
+	elif adjusting:
+		button(714,535,220,33,"Đặt lại khung","align",MUTED,15)
+		button(948,535,225,33,"Xong","joints",DARK,15)
+	else:
+		button(714,535,220,33,"Ẩn khung mờ" if show_rig else "Hiện khung mờ","skeleton",MUTED,15)
+		button(948,535,225,33,"Đặt lại khung","align",MUTED,15)
+	button(714,577,124,48,"Hủy","cancel",MUTED,17)
+	button(850,577,323,48,"Lưu nhân vật   →","save",DARK,18)
 
 func select_job():
 	txt(0,126,"Chọn hệ chiến đấu",36,DARK,1280)
@@ -807,6 +1068,7 @@ func practice_hud():
 	button(1108,40,130,48,"Đổi hệ","back")
 	button(949,127,304,40,"[T]   "+Arena.MODES[mode]+"    →","counter",DARK if mode else MUTED)
 	button(75,127,128,40,"Menu  [Esc]","home",MUTED)
+	button(217,127,154,40,"Focus [F]","focus",DARK if focus_mode else MUTED,16)
 
 func player_slots():
 	card(70,589,1184,111)
@@ -850,7 +1112,7 @@ func manual():
 	txt(125,636,"WASD di chuyển, Space nhảy. T đổi bài tập, R đặt lại, P tạm dừng, Esc về menu.",16)
 
 func menu():
-	txt(93,81,"VÕ ĐƯỜNG   /   08.1",17,MUTED)
+	txt(93,81,"VÕ ĐƯỜNG   /   11",17,MUTED)
 	button(1020,42,176,48,"Sổ tay   [G]","guide",MUTED)
 	card(714,131,480,453)
 	txt(754,188,"Chọn chế độ",29)
@@ -951,7 +1213,9 @@ func duel_hud():
 		button(741,618,147,48,"Đo tỷ lệ","meter",MUTED,17)
 		button(901,618,92,48,"× "+str(speed),"speed",MUTED)
 		button(1005,619,226,48,"Tiếp tục [P]" if paused else "Tạm dừng [P]","pause")
-	else: button(1069,203,176,38,"Tiếp tục [P]" if paused else "Tạm dừng [P]","pause",MUTED,15)
+	else:
+		button(910,203,146,38,"Focus [F]","focus",DARK if focus_mode else MUTED,15)
+		button(1069,203,176,38,"Tiếp tục [P]" if paused else "Tạm dừng [P]","pause",MUTED,15)
 	if winner>=0 or paused:
 		card(401,237,510,139)
 		txt(401,286,"Tạm dừng" if paused else ("Hòa" if winner==2 else who(winner)+" thắng"),27,DARK,510)
