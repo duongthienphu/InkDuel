@@ -1,0 +1,17 @@
+[remap]
+
+importer="csv_translation"
+type="Translation"
+uid="uid://bu1yeop3b47t0"
+
+[deps]
+
+files=["res://tests/matches.archer.translation", "res://tests/matches.archer.translation", "res://tests/matches.sword.translation", "res://tests/matches.archer.translation", "res://tests/matches.sword.translation", "res://tests/matches.archer.translation", "res://tests/matches.sword.translation", "res://tests/matches.duration.translation", "res://tests/matches.winner.translation"]
+
+source_file="res://tests/matches.csv"
+dest_files=["res://tests/matches.archer.translation", "res://tests/matches.archer.translation", "res://tests/matches.sword.translation", "res://tests/matches.archer.translation", "res://tests/matches.sword.translation", "res://tests/matches.archer.translation", "res://tests/matches.sword.translation", "res://tests/matches.duration.translation", "res://tests/matches.winner.translation"]
+
+[params]
+
+compress=true
+delimiter=0
